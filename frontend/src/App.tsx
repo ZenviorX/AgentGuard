@@ -4,7 +4,10 @@ import { AuthenticationPage } from './pages/AuthenticationPage';
 import { Dashboard } from './pages/Dashboard';
 import { EvaluationPage } from './pages/EvaluationPage';
 import { GatewayWorkbench } from './pages/GatewayWorkbench';
-import { ResearchComparisonPage } from './pages/ResearchComparisonPage';
+import {
+  ResearchComparisonPage,
+  type ResearchReport
+} from './pages/ResearchComparisonPage';
 import { SecurityOverview } from './pages/SecurityOverview';
 import { api } from './services/api';
 import type { StrategyComparisonResponse } from './types/domain';
@@ -78,6 +81,7 @@ function formatEventTime(value?: string) {
 export default function App() {
   const [page, setPage] = useState<PageKey>('auth');
   const [strategyComparison, setStrategyComparison] = useState<StrategyComparisonResponse | null>(null);
+  const [researchReport, setResearchReport] = useState<ResearchReport | null>(null);
   const [testRunning, setTestRunning] = useState(false);
   const [testRunMessage, setTestRunMessage] = useState<string | null>(null);
   const { snapshot, connectionState, error, refresh } = useLiveRuntime();
@@ -240,18 +244,18 @@ export default function App() {
           items: [
             {
               label: '对比策略',
-              value: `${Object.keys(strategyComparison?.summary ?? {}).length} 种`,
-              tone: 'blue'
+              value: `${researchReport ? 3 : 0} 种`,
+              tone: researchReport ? 'blue' : 'gray'
             },
             {
               label: '对比样例',
-              value: `${strategyComparison?.total_cases ?? 0} 条`,
-              tone: 'purple'
+              value: `${researchReport?.total_cases ?? 0} 条`,
+              tone: researchReport ? 'purple' : 'gray'
             },
             {
               label: '结果状态',
-              value: strategyComparison?.available ? '可用' : '等待生成',
-              tone: strategyComparison?.available ? 'green' : 'gray'
+              value: researchReport ? '已生成' : '等待生成',
+              tone: researchReport ? 'green' : 'gray'
             }
           ]
         };
@@ -293,7 +297,11 @@ export default function App() {
         onRefreshTestSummary={() => void refresh()}
       />
     ),
-    research: <ResearchComparisonPage />
+    research: (
+      <ResearchComparisonPage
+        onReportChange={setResearchReport}
+      />
+    )
   };
 
   return (
