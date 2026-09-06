@@ -3,10 +3,12 @@ from __future__ import annotations
 import base64
 import hashlib
 import html
+import json
 import os
 import secrets
 import time
 from typing import Any, Dict
+from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
 
 from fastapi import FastAPI, Query, Request
@@ -25,12 +27,35 @@ app = FastAPI(
 )
 
 _AUTHORIZATION_CODES: Dict[str, Dict[str, Any]] = {}
+
+_CLIENT_STORE_PATH = Path("runtime_workspace/oauth_registered_clients.json")
+
+def _load_registered_clients() -> Dict[str, Dict[str, Any]]:
+    try:
+        if _CLIENT_STORE_PATH.exists():
+            return json.loads(_CLIENT_STORE_PATH.read_text(encoding="utf-8"))
+    except Exception:
+        pass
+    return {}
+
+def _save_registered_clients() -> None:
+    _CLIENT_STORE_PATH.parent.mkdir(parents=True, exist_ok=True)
+    _CLIENT_STORE_PATH.write_text(
+        json.dumps(_REGISTERED_CLIENTS, ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+
+_REGISTERED_CLIENTS: Dict[str, Dict[str, Any]] = _load_registered_clients()
 DEMO_CLIENT_ID = os.getenv("AGENTGUARD_OAUTH_DEMO_CLIENT_ID", "agentguard-demo-client")
 DEMO_USER = os.getenv("AGENTGUARD_OAUTH_DEMO_USER", "demo-user")
 CODE_TTL_SECONDS = 120
 SUPPORTED_SCOPES = [
     "mcp:tools:list",
     "mcp:tasks:manage",
+    "mcp:approvals:read",
+    "mcp:approvals:decide",
+    "mcp:revocations:read",
+    "mcp:revocations:write",
     "tool:file:read",
     "tool:file:write",
     "tool:file:delete",
@@ -147,12 +172,56 @@ def authorization_server_metadata() -> Dict[str, Any]:
         "issuer": issuer,
         "authorization_endpoint": f"{issuer}/authorize",
         "token_endpoint": f"{issuer}/token",
+        "registration_endpoint": f"{issuer}/register",
         "response_types_supported": ["code"],
         "grant_types_supported": ["authorization_code"],
         "code_challenge_methods_supported": ["S256"],
         "token_endpoint_auth_methods_supported": ["none"],
         "scopes_supported": SUPPORTED_SCOPES,
     }
+
+
+@app.post("/register")
+async def register_client(request: Request):
+    try:
+        metadata = await request.json()
+    except Exception:
+        return _oauth_error("invalid_client_metadata", "Client metadata must be valid JSON.")
+
+    redirect_uris = metadata.get("redirect_uris") or []
+    if not isinstance(redirect_uris, list) or not redirect_uris:
+        return _oauth_error("invalid_redirect_uri", "At least one redirect_uri is required.")
+
+    for uri in redirect_uris:
+        if not _is_local_redirect_uri(str(uri)):
+            return _oauth_error(
+                "invalid_redirect_uri",
+                "Only explicit localhost HTTP redirect URIs are accepted by the demo server.",
+            )
+
+    client_id = "agentguard-" + secrets.token_urlsafe(24)
+
+    record = {
+        "client_id": client_id,
+        "redirect_uris": [str(uri) for uri in redirect_uris],
+        "client_name": str(metadata.get("client_name") or "Dynamic MCP Client"),
+        "client_uri": str(metadata.get("client_uri") or ""),
+        "token_endpoint_auth_method": "none",
+        "grant_types": ["authorization_code"],
+        "response_types": ["code"],
+    }
+
+    _REGISTERED_CLIENTS[client_id] = record
+    _save_registered_clients()
+
+    return JSONResponse(
+        status_code=201,
+        content={
+            **record,
+            "client_id_issued_at": int(time.time()),
+        },
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 @app.get("/authorize")
@@ -171,8 +240,13 @@ def authorize(
     if response_type != "code":
         return _oauth_error("unsupported_response_type", "The demo server only supports response_type=code.")
 
-    if client_id != DEMO_CLIENT_ID:
-        return _oauth_error("unauthorized_client", "Unknown demo OAuth client_id.")
+    if client_id != DEMO_CLIENT_ID and client_id not in _REGISTERED_CLIENTS:
+        return _oauth_error("unauthorized_client", "Unknown OAuth client_id.")
+
+    if client_id in _REGISTERED_CLIENTS:
+        allowed_redirects = _REGISTERED_CLIENTS[client_id].get("redirect_uris", [])
+        if redirect_uri not in allowed_redirects:
+            return _oauth_error("invalid_request", "redirect_uri is not registered for this client.")
 
     if not _is_local_redirect_uri(redirect_uri):
         return _oauth_error("invalid_request", "Only explicit localhost HTTP redirect URIs are accepted by the demo server.")
@@ -254,6 +328,7 @@ async def token(request: Request):
         scopes=record.get("scope", []),
         audience=resource,
         client_id=client_id,
+        ttl_seconds=3600,
     )
     token_response.pop("payload", None)
 

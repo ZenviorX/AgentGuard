@@ -18,6 +18,35 @@ MCP_APPROVAL_DECIDE_SCOPE = "mcp:approvals:decide"
 
 _TOOL_DEFINITIONS: List[Dict[str, Any]] = [
     {
+        "name": "agentguard.task.create",
+        "title": "Create AgentGuard trusted task",
+        "description": (
+            "Create a server-side AgentGuard task boundary before calling protected tools. "
+            "Pass the user's original request as faithfully as possible. "
+            "The returned taskHandle must be supplied to subsequent AgentGuard tool calls."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "originalTask": {
+                    "type": "string",
+                    "description": "The user's original task request.",
+                }
+            },
+            "required": ["originalTask"],
+            "additionalProperties": False,
+        },
+        "annotations": {
+            "readOnlyHint": False,
+            "destructiveHint": False,
+            "idempotentHint": False,
+            "openWorldHint": False,
+        },
+        "_meta": {
+            "agentguard/requiredScopes": [MCP_TASK_SCOPE],
+        },
+    },
+    {
         "name": "file.read",
         "title": "Read sandbox file",
         "description": "Read a file that is authorized by AgentGuard and confined to the runtime sandbox.",
@@ -156,6 +185,28 @@ _TOOL_DEFINITIONS: List[Dict[str, Any]] = [
         },
     },
 ]
+
+
+# Standard MCP client compatibility: expose taskHandle as a normal
+# tool argument because generic MCP clients cannot populate AgentGuard
+# specific params._meta fields themselves.
+for _tool in _TOOL_DEFINITIONS:
+    if _tool.get("name") == "agentguard.task.create":
+        continue
+
+    _schema = _tool.get("inputSchema", {})
+    _properties = _schema.setdefault("properties", {})
+
+    _properties.setdefault(
+        "taskHandle",
+        {
+            "type": "string",
+            "description": (
+                "Server-issued AgentGuard task handle returned by "
+                "agentguard.task.create."
+            ),
+        },
+    )
 
 
 TOOL_MANIFEST_SCHEMA = (

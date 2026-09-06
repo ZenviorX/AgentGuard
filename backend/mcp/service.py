@@ -157,8 +157,9 @@ def _initialize_result(params: Dict[str, Any]) -> Dict[str, Any]:
         "instructions": (
             "OAuth scopes provide coarse-grained access. AgentGuard additionally applies "
             "task-bound capability checks, runtime monitoring, sandbox policy and audit evidence "
-            "before any MCP tool is executed. Use the server-issued task handle in "
-            "params._meta['agentguard/taskHandle'] to preserve trusted task state across calls."
+            "before any MCP tool is executed. Standard MCP clients should first call "
+            "agentguard.task.create with the user's original task, then pass the returned "
+            "taskHandle in the taskHandle argument of subsequent protected tool calls."
         ),
     }
 
@@ -910,14 +911,62 @@ def _call_tool(
     if get_tool_definition(name) is None:
         raise McpProtocolError(-32602, f"Unknown MCP tool: {name}")
 
-    dynamic_required_scopes = get_required_scopes(name, arguments)
-    _require_scopes(principal, dynamic_required_scopes)
+    # Standard MCP compatibility:
+    # expose trusted-task creation through tools/call.
+    if name == "agentguard.task.create":
+        created = _create_trusted_task(
+            principal=principal,
+            params=arguments,
+        )
 
-    meta = _extract_meta(params)
+        return {
+            "content": [
+                {
+                    "type": "text",
+                    "text": json.dumps(
+                        created,
+                        ensure_ascii=False,
+                        indent=2,
+                    ),
+                }
+            ],
+            "structuredContent": created,
+            "isError": False,
+        }
+
+    # Generic MCP clients normally cannot inject custom params._meta.
+    # Accept taskHandle as a normal tool argument, then convert it
+    # internally into AgentGuard's trusted metadata representation.
+    tool_arguments = dict(arguments)
+
+    task_handle_argument = str(
+        tool_arguments.pop("taskHandle", "")
+        or tool_arguments.pop("task_handle", "")
+        or ""
+    ).strip()
+
+    dynamic_required_scopes = get_required_scopes(
+        name,
+        tool_arguments,
+    )
+    _require_scopes(
+        principal,
+        dynamic_required_scopes,
+    )
+
+    meta = dict(_extract_meta(params))
+
+    if (
+        task_handle_argument
+        and not meta.get("agentguard/taskHandle")
+        and not meta.get("agentguard.task_handle")
+    ):
+        meta["agentguard/taskHandle"] = task_handle_argument
+
     prepare_request = _prepare_proxy_request(
         principal=principal,
         name=name,
-        arguments=arguments,
+        arguments=tool_arguments,
         meta=meta,
     )
 
